@@ -1039,6 +1039,7 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
                       }
                       case TdApi.Error.CONSTRUCTOR: {
                         Log.e("Cannot generate sticker preview (2): %s, path: %s", TD.toErrorString(downloadedFile), file.file.local.path);
+                        latch.countDown();
                         break;
                       }
                     }
@@ -1047,6 +1048,7 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
                 }
                 case TdApi.Error.CONSTRUCTOR: {
                   Log.e("Cannot generate sticker preview: %s, path: %s", TD.toErrorString(result), file.file.local.path);
+                  latch.countDown();
                   break;
                 }
               }
@@ -1273,7 +1275,16 @@ public class TdlibNotificationStyle implements TdlibNotificationStyleDelegate, F
         style.setBigContentTitle(contentTitle);
         for (int i = notifications.size() - 1, addedCount = 0; i >= 0 && addedCount < 7; i--, addedCount++) {
           TdlibNotification notification = notifications.get(i);
-          style.addLine(getTickerText(tdlib, helper, allowPreview, tdlib.chatStrict(notification.group().getChatId()), notification, !singleSender, singleSender, hasCustomText));
+          style.addLine(getTickerText(
+            tdlib,
+            helper,
+            allowPreview,
+            tdlib.chat(notification.group().getChatId()),
+            notification,
+            !singleSender,
+            singleSender,
+            hasCustomText
+          ));
         }
         boolean multi = tdlib.context().isMultiUser();
         if (multi && displayingChatsCount > 1) {

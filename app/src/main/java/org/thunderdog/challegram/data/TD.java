@@ -1220,6 +1220,11 @@ public class TD {
     return !StringUtils.isEmpty(languagePackId) && languagePackId.matches("[A-Za-z0-9-]{1,64}");
   }
 
+  public static boolean isUrlRemoteId (String remoteId) {
+    // A URL by FileManager::from_persistent_id of td/telegram/files/FileManager.cpp
+    return !StringUtils.isEmpty(remoteId) && remoteId.indexOf('.') != -1;
+  }
+
   public static boolean isMutedForever (int muteForSeconds) {
     return TimeUnit.SECONDS.toDays(muteForSeconds) / 365 > 0;
   }
@@ -2234,6 +2239,22 @@ public class TD {
 
   public static boolean isFileLoaded (TdApi.File file) {
     return file != null && file.local != null && file.local.isDownloadingCompleted;
+  }
+
+  private static final String KEY_PREFIX_UNIQUE_FILE_ID = "u";
+
+  public static boolean appendFileKey (StringBuilder b, @Nullable TdApi.File file) {
+    String uniqueId = file != null && file.remote != null ? file.remote.uniqueId : null;
+    if (StringUtils.isEmpty(uniqueId)) {
+      b.append(Td.getId(file));
+      return true;
+    }
+    b.append(KEY_PREFIX_UNIQUE_FILE_ID).append(uniqueId);
+    return false;
+  }
+
+  public static boolean isFileKeyOfInstance (String fileKey) {
+    return !fileKey.startsWith(KEY_PREFIX_UNIQUE_FILE_ID);
   }
 
   public static boolean isFileLoaded (TdApi.DiceStickers stickers) {
@@ -5334,6 +5355,40 @@ public class TD {
   public static CharSequence toCopyText (String text, TdApi.TextEntityType type) {
     final TdApi.TextEntity entity = new TdApi.TextEntity(0, text.length(), type);
     return toCopyText(new TdApi.FormattedText(text, new TdApi.TextEntity[] {entity}));
+  }
+
+  public static CharSequence toExpandableQuoteCopyText (String text) {
+    return toCopyText(toExpandableQuoteWithCode(text, 0));
+  }
+
+  public static TdApi.FormattedText toExpandableQuoteWithCode (String text, int quoteStart) {
+    StringBuilder b = new StringBuilder(text.length());
+    List<TdApi.TextEntity> entities = new ArrayList<>();
+    int start = 0;
+    int codeStart = -1;
+    for (int i = quoteStart; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (c == '\n') {
+        codeStart = -1;
+      } else if (c == '`') {
+        if (codeStart == -1) {
+          codeStart = i;
+        } else {
+          if (i > codeStart + 1) {
+            b.append(text, start, codeStart);
+            int length = i - codeStart - 1;
+            entities.add(new TdApi.TextEntity(b.length(), length, new TdApi.TextEntityTypeCode()));
+            b.append(text, codeStart + 1, i);
+            start = i + 1;
+          }
+          codeStart = -1;
+        }
+      }
+    }
+    b.append(text, start, text.length());
+    TdApi.TextEntityType quote = new TdApi.TextEntityTypeExpandableBlockQuote();
+    entities.add(0, new TdApi.TextEntity(quoteStart, b.length() - quoteStart, quote));
+    return new TdApi.FormattedText(b.toString(), entities.toArray(new TdApi.TextEntity[0]));
   }
 
   public static CharSequence toCharSequence (TdApi.ChatFolderName name) {

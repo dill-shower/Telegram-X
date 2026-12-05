@@ -26,6 +26,7 @@ import android.widget.Toast;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.DrawableRes;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -721,6 +722,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private static final String JOB_ID_VERIFICATION = "verification";
   private static final String JOB_ID_RECAPTCHA = "recaptcha";
   private static final String JOB_ID_JOB = "job";
+  private static final String JOB_ID_FILE = "file";
 
   private static final int REFERENCE_TYPE_UI = 0;
   private static final int REFERENCE_TYPE_JOB = 1;
@@ -732,6 +734,7 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
   private static final int REFERENCE_TYPE_MESSAGE = 8;
   private static final int REFERENCE_TYPE_TASK = 9;
   private static final int REFERENCE_TYPE_TASK_EXECUTION = 10;
+  private static final int REFERENCE_TYPE_FILE = 11;
 
   public void changeLocationReferenceCount (int deltaCount) {
     if (deltaCount > 0) {
@@ -761,6 +764,14 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     decrementReferenceCount(REFERENCE_TYPE_UI, JOB_ID_UI);
   }
 
+  public void incrementFileReferenceCount () {
+    incrementReferenceCount(REFERENCE_TYPE_FILE, JOB_ID_FILE);
+  }
+
+  public void decrementFileReferenceCount () {
+    decrementReferenceCount(REFERENCE_TYPE_FILE, JOB_ID_FILE);
+  }
+
   void incrementNotificationReferenceCount () {
     incrementReferenceCount(REFERENCE_TYPE_NOTIFICATION, JOB_ID_NOTIFICATION);
   }
@@ -779,15 +790,30 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   private void incrementReferenceCount (int type, String id) {
     boolean wakeup;
-    int referenceCount;
     synchronized (clientLock) {
-      referenceCount = this.referenceCount.incrementAndGet();
-      wakeup = referenceCount == 1;
-      Log.v(Log.TAG_ACCOUNTS, "+ accountId:%d, referenceCount:%d, type:%d, id:%s", accountId, referenceCount, type, id);
-      if (type == REFERENCE_TYPE_UI)
-        account().markAsUsed();
-      schedulePause();
+      wakeup = countReference(type, id);
     }
+    onReferenceCounted(type, wakeup);
+  }
+
+  @GuardedBy("clientLock")
+  private boolean countReference (int type, String id) {
+    int referenceCount = this.referenceCount.incrementAndGet();
+    Log.v(
+      Log.TAG_ACCOUNTS,
+      "+ accountId:%d, referenceCount:%d, type:%d, id:%s",
+      accountId,
+      referenceCount,
+      type,
+      id
+    );
+    if (type == REFERENCE_TYPE_UI)
+      account().markAsUsed();
+    schedulePause();
+    return referenceCount == 1;
+  }
+
+  private void onReferenceCounted (int type, boolean wakeup) {
     if (wakeup) {
       wakeUp();
       if (type == REFERENCE_TYPE_UI)
@@ -1266,6 +1292,11 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
               schedulePause();
             }
             prevLatch.countDown();
+          }
+          // Outside of clientLock, which the manager of files takes under its own lock
+          files().onInstanceClosed();
+          if (Config.REUSE_NOTIFICATION_ICONS) {
+            context().notificationIcons().releaseInstance(accountId);
           }
 
           if (eraseActor != null) {
@@ -1775,23 +1806,28 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
     return null;
   }
 
-  private void performOptional (@NonNull RunnableData<Client> runnable, @Nullable Runnable onFailure) {
+  private boolean performOptional (
+    @NonNull RunnableData<Client> runnable,
+    @Nullable Runnable onFailure
+  ) {
     Client client;
     synchronized (clientLock) {
       if (instancePaused)
-        return;
+        return false;
       ClientHolder holder = clientHolderUnsafe();
       client = holder != null ? holder.client : null;
     }
     if (client != null) {
       runnable.runWithData(client);
+      return true;
     } else if (onFailure != null) {
       onFailure.run();
     }
+    return false;
   }
 
-  void sendOptional (TdApi.Function<?> function, Client.ResultHandler handler) {
-    performOptional(client -> client.send(function, handler), null);
+  boolean sendOptional (TdApi.Function<?> function, Client.ResultHandler handler) {
+    return performOptional(client -> client.send(function, handler), null);
   }
 
   public void runOnUiThread (@NonNull Runnable runnable) {
@@ -1821,6 +1857,24 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
   public void postOnTdlibThread (@NonNull Runnable runnable) {
     runOnTdlibThread(runnable, 0, true);
+  }
+
+  public boolean postOnTdlibThreadOptional (@NonNull Runnable runnable) {
+    boolean wakeup;
+    ClientHolder holder;
+    synchronized (clientLock) {
+      if (instancePaused) {
+        return false;
+      }
+      wakeup = countReference(REFERENCE_TYPE_JOB, JOB_ID_RUNNABLE);
+      holder = clientHolderUnsafe();
+    }
+    onReferenceCounted(REFERENCE_TYPE_JOB, wakeup);
+    holder.runOnTdlibThread(() -> {
+      runnable.run();
+      decrementJobReferenceCount(JOB_ID_RUNNABLE);
+    });
+    return true;
   }
 
   @Deprecated
@@ -8999,25 +9053,17 @@ public class Tdlib implements TdlibProvider, Settings.SettingsChangeListener, Da
 
     files().onFileUpdate(update);
 
+    GifBridge.instance().onUpdateFile(this, update);
+
     if (update.file.local.isDownloadingActive || update.file.remote.isUploadingActive) {
       files().onFileProgress(update);
-
-      if (!ImageLoader.instance().onProgress(this, update.file)) {
-        if (!GifBridge.instance().onProgress(this, update.file, TD.getFileProgress(update.file))) {
-          // Nothing?
-        }
-      }
-
+      ImageLoader.instance().onProgress(this, update.file);
       return;
     }
 
     if (TD.isFileLoaded(update.file)) {
       files().onFileLoaded(update);
-      if (!ImageLoader.instance().onLoad(this, update.file)) {
-        if (!GifBridge.instance().onLoad(this, update.file)) {
-          // Nothing?
-        }
-      }
+      ImageLoader.instance().onLoad(this, update.file);
     } else {
       files().onFileUpdated(update);
     }
