@@ -20,7 +20,6 @@ def patch(file_path, old_str, new_str):
 
 # ==============================================================================
 # 0. Client.java (Шлюз TDLib) — Глобальный перехватчик
-#    (OpenChat/CloseChat убраны из бана, чтобы обновлялись чужие каналы!)
 # ==============================================================================
 client_path = 'tdlib/src/main/java/org/drinkless/tdlib/Client.java'
 tdapi_path = None
@@ -57,7 +56,6 @@ else:
 
 if verified_classes and os.path.exists(client_path):
     checks = [f'query instanceof TdApi.{cls}' for cls in verified_classes]
-    # Блокируем отчёты о скриншотах и авто-прочтение при ответе из уведомлений
     checks.append('(query instanceof TdApi.ViewMessages && ((TdApi.ViewMessages) query).source instanceof TdApi.MessageSourceScreenshot)')
     checks.append('(query instanceof TdApi.ViewMessages && ((TdApi.ViewMessages) query).source instanceof TdApi.MessageSourceNotification)')
     condition_str = '\n            || '.join(checks)
@@ -170,7 +168,6 @@ patch(
     }"""
 )
 
-# Не перекидываем на экран "Отложенные сообщения" после нажатия Отправить
 patch(
     'app/src/main/java/org/thunderdog/challegram/ui/MessagesController.java',
     '              if (!areScheduled && isSchedule && isFocused()) {\n                viewScheduledMessages(true);\n              }',
@@ -433,15 +430,18 @@ add_link_options(-flto=thin -Wl,--thinlto-jobs=4 -Wl,-O3)
         print(f"[!] Warning: cmake_minimum_required not found in {cmake_path}")
 
 # ==============================================================================
-# Диагностика ответа из уведомлений (для контроля в логе Actions)
+# 16. abseil-cpp — Фикс линковки ARMv9+Crypto SIMD для WebRTC M159 (без cpu_detect.cc)
 # ==============================================================================
-for root, _, files in os.walk('app/src/main'):
-    for file in files:
-        if ('Notification' in file or 'Sync' in file) and file.endswith(('.java', '.kt')):
-            fp = os.path.join(root, file)
-            with open(fp, 'r', encoding='utf-8') as f:
-                for idx, line in enumerate(f, 1):
-                    if 'SendMessage' in line or 'RemoteInput' in line:
-                        print(f"[i] Notification reply ref at {fp}:{idx}: {line.strip()}")
+crc_path = 'app/jni/tgvoip/third_party/abseil-cpp/absl/crc/internal/crc_x86_arm_combined.cc'
+patch(
+    crc_path,
+    'using ::absl::base_internal::GetCpuType;',
+    '[[maybe_unused]] static inline CpuType GetCpuType() { return CpuType::kUnknown; }'
+)
+patch(
+    crc_path,
+    'using ::absl::base_internal::SupportsArmCRC32PMULL;',
+    '[[maybe_unused]] static inline bool SupportsArmCRC32PMULL() { return true; }'
+)
 
 print("[*] All patches applied successfully!")
