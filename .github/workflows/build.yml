@@ -51,6 +51,11 @@ jobs:
           df -h
           free -h
 
+      - name: Install Build Dependencies (nasm, gcc)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nasm gcc
+
       - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
